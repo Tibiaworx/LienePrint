@@ -80,7 +80,8 @@ static class Program
         if (args.Length >= 6 && args[0] == "--dryrun") return DryRun(args);
 
         Application.EnableVisualStyles();
-        Application.Run(new MainForm());
+        string open = args.Length == 1 && File.Exists(args[0]) ? Path.GetFullPath(args[0]) : null;   // double-clicked .lieneprint
+        Application.Run(new MainForm(open));
         return 0;
     }
 

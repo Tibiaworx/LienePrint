@@ -14,7 +14,7 @@ using Microsoft.Win32;
 static class Setup
 {
     public const string AppName = "LienePrint";
-    public const string Version = "2.0.1";
+    public const string Version = "2.1.0";
     const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\LienePrint";
 
     public static string InstallDir
@@ -114,6 +114,40 @@ static class Setup
             k.SetValue("EstimatedSize", (int)kb, RegistryValueKind.DWord);
             k.SetValue("InstallDate", DateTime.Now.ToString("yyyyMMdd"));
         }
+        Associate(exe);
+    }
+
+    // .lieneprint project files open in LienePrint (per user, HKCU\Software\Classes).
+    const string ProgId = "LienePrint.Project";
+    [System.Runtime.InteropServices.DllImport("shell32.dll")] static extern void SHChangeNotify(int e, int f, IntPtr a, IntPtr b);
+
+    static void Associate(string exe)
+    {
+        try
+        {
+            using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Classes\.lieneprint")) k.SetValue("", ProgId);
+            using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Classes\" + ProgId))
+            {
+                k.SetValue("", "LienePrint project");
+                using (var i = k.CreateSubKey("DefaultIcon")) i.SetValue("", "\"" + exe + "\",0");
+                using (var c = k.CreateSubKey(@"shell\open\command")) c.SetValue("", "\"" + exe + "\" \"%1\"");
+            }
+            SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero);
+        }
+        catch { }   // not essential
+    }
+
+    static void Unassociate()
+    {
+        try
+        {
+            string cur = null;
+            using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Classes\.lieneprint")) if (k != null) cur = k.GetValue("") as string;
+            if (cur == ProgId) Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\.lieneprint", false);
+            Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\" + ProgId, false);
+            SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero);
+        }
+        catch { }
     }
 
     static void MakeShortcut(string lnk, string target, string workDir)
@@ -153,6 +187,7 @@ static class Setup
         if (!CloseRunning(silent)) return 1;
         foreach (var l in new[] { StartMenuLink, DesktopLink }) try { if (File.Exists(l)) File.Delete(l); } catch { }
         try { Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, false); } catch { }
+        Unassociate();
         bool ok = true;
         for (int i = 0; i < 20; i++)
         {

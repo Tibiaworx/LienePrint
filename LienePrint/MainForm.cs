@@ -28,8 +28,13 @@ class MainForm : Form
     Media media = Media.Sticker4x7;
     bool updating, printing;
     TextSpec lastText;
+    string projectPath;     // null until saved or opened
+    bool dirty;
+    ToolTip tips = new ToolTip();
 
-    public MainForm()
+    public MainForm() : this(null) { }
+
+    public MainForm(string openPath)
     {
         Text = "LienePrint";
         ClientSize = new Size(1180, 820);
@@ -43,6 +48,18 @@ class MainForm : Form
         var title = Theme.Label("LienePrint", Color.White, 15f, FontStyle.Bold); title.Location = new Point(18, 9);
         var sub = Theme.Label("Offline sticker and photo printing", Color.FromArgb(156, 163, 175), 8.5f); sub.Location = new Point(21, 36);
         header.Controls.Add(title); header.Controls.Add(sub); sub.BringToFront();
+
+        // project buttons
+        int hx = 290;
+        foreach (var hb in new[] {
+            HeaderButton("New", 62, delegate { NewProject(); }, "New empty sheet (Ctrl+N)"),
+            HeaderButton("Open...", 76, delegate { OpenProject(); }, "Open a saved project (Ctrl+O)"),
+            HeaderButton("Save", 62, delegate { SaveProject(false); }, "Save the project (Ctrl+S)"),
+            HeaderButton("Save as...", 90, delegate { SaveProject(true); }, "Save the project under a new name (Ctrl+Shift+S)") })
+        {
+            hb.Location = new Point(hx, 13); hx += hb.Width + 6;
+            header.Controls.Add(hb);
+        }
 
         conn = new Panel(); conn.Size = new Size(420, 36); conn.BackColor = Theme.Header;
         connDot.BackColor = Theme.Header;
@@ -167,7 +184,11 @@ class MainForm : Form
         foreach (var n in new[] { offset, spacing, margin }) n.ValueChanged += delegate { ScheduleOverlay(); };
         canvas.LayoutChanged += delegate { ScheduleOverlay(); };
         canvas.SelectionChanged += SelectionChanged;
-        canvas.FilesDropped += LoadFiles;
+        canvas.FilesDropped += DroppedFiles;
+        canvas.LayoutChanged += MarkDirty;
+        foreach (var n in new[] { offset, spacing, margin }) n.ValueChanged += delegate { MarkDirty(); };
+        cutSeg.Changed += MarkDirty; paperSeg.Changed += MarkDirty;
+        allowRotate.CheckedChanged += delegate { MarkDirty(); };
         canvas.ItemDoubleClicked += delegate(Item it) { if (it.P.Text != null) EditText(it); };
         canvas.DeleteSelected = DeleteSel; canvas.DuplicateSelected = DuplicateSel; canvas.RotateSelected = RotateSel;
         overlayTimer.Interval = 200;
@@ -176,11 +197,169 @@ class MainForm : Form
         link.Log = AddLog;
         link.Changed += delegate { if (IsHandleCreated) BeginInvoke((Action)ShowConnection); };
         Shown += delegate { link.Connect(); };
-        FormClosing += delegate { link.Dispose(); };
+        FormClosing += delegate(object s, FormClosingEventArgs e)
+        {
+            if (!ConfirmDiscard()) { e.Cancel = true; return; }
+            link.Dispose();
+        };
 
         ChangePaper(media);
         SelectionChanged();
         ShowConnection();
+        dirty = false;
+        if (openPath != null) Shown += delegate { LoadProjectFile(openPath); };
+        UpdateTitle();
+    }
+
+    Button HeaderButton(string text, int w, EventHandler click, string tip)
+    {
+        var b = Theme.Button(text, w, click);
+        b.Height = 34; b.Margin = new Padding(0);
+        b.BackColor = Theme.Header; b.ForeColor = Color.White;
+        b.FlatAppearance.BorderColor = Color.FromArgb(75, 85, 99);
+        b.FlatAppearance.MouseOverBackColor = Color.FromArgb(45, 50, 62);
+        b.FlatAppearance.MouseDownBackColor = Color.FromArgb(55, 61, 75);
+        tips.SetToolTip(b, tip);
+        return b;
+    }
+
+    // ---------- projects ----------
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData == (Keys.Control | Keys.S)) { SaveProject(false); return true; }
+        if (keyData == (Keys.Control | Keys.Shift | Keys.S)) { SaveProject(true); return true; }
+        if (keyData == (Keys.Control | Keys.O)) { OpenProject(); return true; }
+        if (keyData == (Keys.Control | Keys.N)) { NewProject(); return true; }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    void MarkDirty()
+    {
+        if (updating || dirty) return;
+        dirty = true; UpdateTitle();
+    }
+
+    void UpdateTitle()
+    {
+        string name = projectPath != null ? Path.GetFileNameWithoutExtension(projectPath) : "Untitled";
+        Text = name + (dirty ? " *" : "") + " - LienePrint";
+    }
+
+    // true = go ahead (saved, discarded, or nothing to lose)
+    bool ConfirmDiscard()
+    {
+        if (!dirty || (canvas.Items.Count == 0 && projectPath == null)) return true;
+        string name = projectPath != null ? Path.GetFileNameWithoutExtension(projectPath) : "this sheet";
+        var r = MessageBox.Show(this, "Save changes to " + name + "?", "LienePrint", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+        if (r == DialogResult.Cancel) return false;
+        if (r == DialogResult.Yes) return SaveProject(false);
+        return true;
+    }
+
+    void NewProject()
+    {
+        if (!ConfirmDiscard()) return;
+        updating = true;
+        try { canvas.Items.Clear(); canvas.Selected = null; canvas.NotifyChanged(); }
+        finally { updating = false; }
+        projectPath = null; dirty = false; UpdateTitle();
+        SelectionChanged();
+        SetStatus("New sheet.");
+    }
+
+    void OpenProject()
+    {
+        if (!ConfirmDiscard()) return;
+        using (var d = new OpenFileDialog())
+        {
+            d.Title = "Open project"; d.Filter = Project.Filter + "|All files|*.*";
+            d.InitialDirectory = ProjectFolder();
+            if (d.ShowDialog(this) == DialogResult.OK) LoadProjectFile(d.FileName);
+        }
+    }
+
+    void DroppedFiles(string[] files)
+    {
+        if (files.Length == 1 && files[0].EndsWith(Project.Ext, StringComparison.OrdinalIgnoreCase))
+        {
+            if (ConfirmDiscard()) LoadProjectFile(files[0]);
+            return;
+        }
+        LoadFiles(files);
+    }
+
+    void LoadProjectFile(string path)
+    {
+        ProjectData p;
+        Cursor = Cursors.WaitCursor;
+        try { p = Project.Load(path); }
+        catch (Exception ex)
+        {
+            Cursor = Cursors.Default;
+            MessageBox.Show(this, "Could not open " + Path.GetFileName(path) + ":\r\n" + ex.Message, "Open project", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        updating = true;
+        try
+        {
+            // empty the sheet first so switching paper doesn't rescale the loaded pictures
+            canvas.Items.Clear(); canvas.Selected = null;
+            paperSeg.SelectedIndex = p.Paper == Media.Photo4x6 ? 1 : 0;
+            if (media != p.Paper) ChangePaper(p.Paper);
+            cutSeg.SelectedIndex = (int)p.Cut;
+            offset.Value = Clamp(offset, p.OffsetMm); spacing.Value = Clamp(spacing, p.SpacingMm); margin.Value = Clamp(margin, p.MarginMm);
+            allowRotate.Checked = p.AllowRotate;
+            canvas.Items.AddRange(p.Items);
+            foreach (var it in p.Items) if (it.P.Text != null) { lastText = it.P.Text.Clone(); }
+            canvas.NotifyChanged();
+        }
+        finally { updating = false; Cursor = Cursors.Default; }
+        projectPath = path; dirty = false; UpdateTitle();
+        SelectionChanged(); ScheduleOverlay();
+        SetStatus("Opened " + Path.GetFileName(path) + " (" + p.Items.Count + " picture" + (p.Items.Count == 1 ? "" : "s") + ").");
+    }
+
+    static decimal Clamp(NumericUpDown n, double v) { return Math.Max(n.Minimum, Math.Min(n.Maximum, (decimal)v)); }
+
+    bool SaveProject(bool saveAs)
+    {
+        string path = projectPath;
+        if (saveAs || path == null)
+        {
+            using (var d = new SaveFileDialog())
+            {
+                d.Title = "Save project"; d.Filter = Project.Filter; d.DefaultExt = Project.Ext; d.AddExtension = true;
+                d.InitialDirectory = projectPath != null ? Path.GetDirectoryName(projectPath) : ProjectFolder();
+                d.FileName = projectPath != null ? Path.GetFileName(projectPath) : "My stickers" + Project.Ext;
+                if (d.ShowDialog(this) != DialogResult.OK) return false;
+                path = d.FileName;
+            }
+        }
+        var p = new ProjectData();
+        p.Paper = media;
+        p.Cut = (CutMode)cutSeg.SelectedIndex;
+        p.OffsetMm = (double)offset.Value; p.SpacingMm = (double)spacing.Value; p.MarginMm = (double)margin.Value;
+        p.AllowRotate = allowRotate.Checked;
+        p.Items.AddRange(canvas.Items);
+        Cursor = Cursors.WaitCursor;
+        try { Project.Save(path, p); }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "Could not save the project:\r\n" + ex.Message, "Save project", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
+        finally { Cursor = Cursors.Default; }
+        projectPath = path; dirty = false; UpdateTitle();
+        SetStatus("Saved " + Path.GetFileName(path) + ".");
+        return true;
+    }
+
+    // Documents\LienePrint projects (created on first use)
+    static string ProjectFolder()
+    {
+        string d = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "LienePrint projects");
+        try { Directory.CreateDirectory(d); } catch { }
+        return d;
     }
 
     // ---------- connection ----------
