@@ -1,0 +1,4 @@
+LienePrint/dist/
+LienePrint/*.exe
+*.gen.cs
+app.manifest
