@@ -2,3 +2,7 @@ LienePrint/dist/
 LienePrint/*.exe
 *.gen.cs
 app.manifest
+# Linux build output
+linux/build/
+linux/dist/
+__pycache__/

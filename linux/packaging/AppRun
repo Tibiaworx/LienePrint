@@ -1,0 +1,9 @@
+#!/bin/sh
+# Runs LienePrint with the bundled Python. -I keeps the user's own Python setup out of it.
+APPDIR="${APPDIR:-$(dirname "$(readlink -f "$0")")}"
+# Qt's X11 plugin needs libxcb-cursor, which many systems don't have. Use our copy only if it's missing.
+if ! PATH="$PATH:/sbin:/usr/sbin" ldconfig -p 2>/dev/null | grep -q 'libxcb-cursor\.so\.0.*x86-64'; then
+    export LD_LIBRARY_PATH="$APPDIR/usr/fallback${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+export PYTHONDONTWRITEBYTECODE=1
+exec "$APPDIR/usr/python/bin/python3.12" -I -m lieneprint "$@"

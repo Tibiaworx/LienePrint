@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=LienePrint
+Comment=Offline sticker and photo printing for the Liene DHP700
+Exec=lieneprint %F
+Icon=lieneprint
+Terminal=false
+Categories=Graphics;Printing;
+MimeType=image/png;image/jpeg;image/webp;image/bmp;image/gif;image/tiff;application/x-lieneprint-project;
+StartupWMClass=lieneprint
